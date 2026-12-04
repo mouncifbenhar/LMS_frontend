@@ -1,61 +1,71 @@
 import axios from "axios";
 
+// Base URL comes from .env (VITE_API_URL) or defaults to the Postman backend URL
+export const API_BASE_URL =
+  import.meta.env.VITE_API_URL || "http://localhost:3101";
+
 const api = axios.create({
-  baseURL: "http://localhost:3500",
-  headers: {
-    "Content-Type": "application/json",
-  },
+  baseURL: API_BASE_URL,
 });
 
+/**
+ * Small helper to check if an error came from AbortController.abort().
+ * We ignore aborted requests so switching pages does not show fake errors.
+ */
+export function isAbortError(error) {
+  return (
+    error?.name === "CanceledError" ||
+    error?.name === "AbortError" ||
+    error?.code === "ERR_CANCELED"
+  );
+}
+
+/**
+ * Helper to call the backend API.
+ * Supports JSON bodies, FormData uploads, Bearer tokens, AbortController signal,
+ * and blob responses (for file downloads).
+ */
 export async function apiRequest(
   endpoint,
-  method = "GET",
-  body = null,
-  token = null,
-  onUnauthorized = null,
-  onForbidden = null
+  { method = "GET", body = null, token = null, signal = null, responseType = "json" } = {}
 ) {
   const headers = {};
 
   if (token) {
-    headers.Authorization = "Bearer " + token;
+    headers.Authorization = `Bearer ${token}`;
   }
 
-  const config = {
-    url: endpoint,
-    method: method,
-    headers: headers,
-  };
-
-  if (body) {
-    config.data = body;
+  // Only set JSON content-type when body is NOT FormData.
+  // For FormData, the browser sets "multipart/form-data; boundary=..." automatically.
+  if (body && !(body instanceof FormData)) {
+    headers["Content-Type"] = "application/json";
   }
 
   try {
-    const response = await api(config);
+    const response = await api({
+      url: endpoint,
+      method,
+      headers,
+      data: body,
+      signal,
+      responseType,
+    });
+
     return response.data;
   } catch (error) {
+    // Re-throw abort errors as-is so callers can ignore them cleanly
+    if (isAbortError(error)) {
+      throw error;
+    }
+
     const status = error.response?.status;
-    const message = error.response?.data?.message;
+    const serverMessage =
+      error.response?.data?.message || error.response?.data?.error;
 
-    if (status === 401) {
-      if (onUnauthorized) {
-        onUnauthorized();
-      }
-      throw new Error("Session expired. Please login again.", { cause: error });
-    }
-
-    if (status === 403) {
-      if (onForbidden) {
-        onForbidden("Access denied: You do not have permission.");
-      }
-      throw new Error("Access denied: You do not have permission.", {
-        cause: error,
-      });
-    }
-
-    throw new Error(message || "Something went wrong. Please try again.", {
-      cause: error,
-    });
+    const err = new Error(
+      serverMessage || "Une erreur est survenue. Veuillez réessayer."
+    );
+    err.status = status;
+    throw err;
   }
 }
